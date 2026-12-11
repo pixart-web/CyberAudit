@@ -84,6 +84,8 @@ const TABS = [
 
 export function EngagementWorkspace({ id }: { id: string }) {
   const [tab, setTab] = useState("overview");
+  const [eventType, setEventType] = useState("");
+  const [eventSearch, setEventSearch] = useState("");
   const queryClient = useQueryClient();
 
   const engagement = useQuery({
@@ -116,6 +118,17 @@ export function EngagementWorkspace({ id }: { id: string }) {
     queryFn: () => api<Items<TimelineEntry>>(`/engagements/${id}/timeline`),
     enabled: tab === "timeline" || tab === "overview",
   });
+  const timelineRows = timeline.isSuccess ? timeline.data.items : [];
+  const eventTypes = [
+    ...new Set(timelineRows.map((row) => row.event_type)),
+  ].sort();
+  const visibleEvents = timelineRows.filter(
+    (row) =>
+      (!eventType || row.event_type === eventType) &&
+      row.summary
+        .toLocaleLowerCase("pt-PT")
+        .includes(eventSearch.trim().toLocaleLowerCase("pt-PT")),
+  );
   const reports = useQuery({
     queryKey: ["engagement-reports", id],
     queryFn: () => api<Items<Report>>(`/engagements/${id}/reports`),
@@ -303,11 +316,50 @@ export function EngagementWorkspace({ id }: { id: string }) {
 
           <TabPanel id="timeline" active={tab}>
             {timeline.isLoading && <LoadingState />}
-            {timeline.data?.items.length === 0 && (
+            {timeline.isError && (
+              <ErrorState title="Não foi possível carregar a cronologia." />
+            )}
+            {timeline.isSuccess && !timelineRows.length && (
               <EmptyState title="Sem eventos registados." />
             )}
+            {timelineRows.length > 0 && (
+              <>
+                <div className="mb-3 flex flex-wrap gap-3">
+                  <label className="text-sm">
+                    Pesquisar eventos
+                    <input
+                      className="field mt-1"
+                      type="search"
+                      value={eventSearch}
+                      onChange={(event) => setEventSearch(event.target.value)}
+                    />
+                  </label>
+                  <label className="text-sm">
+                    Tipo de evento
+                    <select
+                      className="field mt-1"
+                      value={eventType}
+                      onChange={(event) => setEventType(event.target.value)}
+                    >
+                      <option value="">Todos</option>
+                      {eventTypes.map((type) => (
+                        <option key={type}>{type}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <p className="mb-3 text-xs text-muted" role="status">
+                  {visibleEvents.length} de {timelineRows.length} eventos
+                  registados. A cronologia não comprova cobertura integral da
+                  auditoria.
+                </p>
+                {!visibleEvents.length && (
+                  <EmptyState title="Nenhum evento corresponde aos filtros." />
+                )}
+              </>
+            )}
             <ol className="space-y-3 border-l border-border pl-4">
-              {timeline.data?.items.map((row) => (
+              {visibleEvents.map((row) => (
                 <li key={row.id} className="relative text-sm">
                   <span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full bg-primary" />
                   <p className="font-medium">{row.summary}</p>

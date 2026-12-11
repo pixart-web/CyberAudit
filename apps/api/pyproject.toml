@@ -25,7 +25,8 @@ dependencies = [
   "psutil>=6.1,<8",
   "python-multipart>=0.0.20,<1",
   "redis>=5.2,<6",
-  "sqlalchemy[asyncio]>=2.0,<3",
+  # SQLAlchemy 2.1 removed the mypy plugin configured below.
+  "sqlalchemy[asyncio]>=2.0,<2.1",
   "uvicorn[standard]>=0.34,<1",
   "webauthn>=3.0,<4"
 ]
