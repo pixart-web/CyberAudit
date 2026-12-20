@@ -131,6 +131,17 @@ jobs:
         working-directory: apps/api
         env:
           CYBERAUDIT_RLS_TEST_DATABASE_URL: postgresql+asyncpg://cyberaudit:ci-only-password@127.0.0.1:5432/cyberaudit
+      - run: python -m cyberaudit.seed_jobs
+        working-directory: apps/api
+        env:
+          DATABASE_URL: postgresql+asyncpg://cyberaudit:ci-only-password@127.0.0.1:5432/cyberaudit
+      - name: Run consecutive simulated jobs in one PostgreSQL worker
+        run: pytest -q tests/test_postgresql_worker_integration.py
+        working-directory: apps/api
+        env:
+          DATABASE_URL: postgresql+asyncpg://cyberaudit:ci-only-password@127.0.0.1:5432/cyberaudit
+          CYBERAUDIT_WORKER_TEST_DATABASE_URL: postgresql+asyncpg://cyberaudit:ci-only-password@127.0.0.1:5432/cyberaudit
+          DATABASE_RUNTIME_ROLE: cyberaudit_runtime
   secret-scan:
     runs-on: ubuntu-24.04
     steps:
