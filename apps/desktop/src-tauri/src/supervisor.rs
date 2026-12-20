@@ -1518,7 +1518,8 @@ mod tests {
         let tenant_admin_password = "TenantBoundary!2026Strong";
         let tenant_admin_active_password = "TenantBoundary!2026Rotated";
         let mut engagement_id = String::new();
-        let mut job_id = String::new();
+        let mut job_ids = Vec::new();
+        let mut report_id = String::new();
 
         for cycle in 0..2 {
             let session = provision_session_secret(&layout.configuration)
@@ -1661,41 +1662,55 @@ mod tests {
                     .and_then(|profile| profile["id"].as_str())
                     .expect("safe local inventory profile should be provisioned")
                     .to_owned();
-                let job = authenticated_json_request(
-                    web_port,
-                    "POST",
-                    "/api/v1/jobs",
-                    &serde_json::json!({
-                        "engagement_id": engagement_id,
-                        "scope_id": scope_id,
-                        "scan_profile_id": profile_id,
-                        "target_type": "ip",
-                        "target_value": "127.0.0.1",
-                        "technique": "asset-inventory",
-                        "intensity": "passive",
-                        "configuration": {"sources": ["platform"]}
-                    })
-                    .to_string(),
-                    &token,
-                    201,
-                );
-                job_id = job["id"]
-                    .as_str()
-                    .expect("job response should contain an id")
-                    .to_owned();
-                wait_for_completed_job(web_port, &job_id, &token);
-                let results = http_request(
-                    web_port,
-                    "GET",
-                    &format!("/api/v1/jobs/{job_id}/results"),
-                    None,
-                    Some(&token),
-                )
-                .expect("job results should be available");
-                assert_http_status(&results, 200, "job results");
-                let results = response_json(&results);
-                assert_eq!(results["summary"]["evidence_created"], 1);
-                assert_eq!(results["raw_result"]["sanitized"], true);
+                let job_payload = serde_json::json!({
+                    "engagement_id": engagement_id,
+                    "scope_id": scope_id,
+                    "scan_profile_id": profile_id,
+                    "target_type": "ip",
+                    "target_value": "127.0.0.1",
+                    "technique": "asset-inventory",
+                    "intensity": "passive",
+                    "configuration": {"sources": ["platform"]}
+                })
+                .to_string();
+                let worker_pid = supervisor.children[&RuntimeProcess::Worker].child.id();
+                for _ in 0..3 {
+                    let job = authenticated_json_request(
+                        web_port,
+                        "POST",
+                        "/api/v1/jobs",
+                        &job_payload,
+                        &token,
+                        201,
+                    );
+                    let job_id = job["id"]
+                        .as_str()
+                        .expect("job response should contain an id");
+                    wait_for_completed_job(web_port, job_id, &token);
+                    let results = http_request(
+                        web_port,
+                        "GET",
+                        &format!("/api/v1/jobs/{job_id}/results"),
+                        None,
+                        Some(&token),
+                    )
+                    .expect("job results should be available");
+                    assert_http_status(&results, 200, "job results");
+                    let results = response_json(&results);
+                    assert_eq!(results["summary"]["evidence_created"], 1);
+                    assert_eq!(results["raw_result"]["sanitized"], true);
+                    assert!(!job_ids.iter().any(|id| id == job_id));
+                    job_ids.push(job_id.to_owned());
+                }
+                let worker = supervisor
+                    .children
+                    .get_mut(&RuntimeProcess::Worker)
+                    .unwrap();
+                assert_eq!(worker.child.id(), worker_pid);
+                assert!(worker
+                    .try_wait()
+                    .expect("worker should be observable")
+                    .is_none());
 
                 authenticated_json_request(
                     web_port,
@@ -1722,7 +1737,7 @@ mod tests {
                     web_port,
                     tenant_admin_email,
                     tenant_admin_active_password,
-                    &job_id,
+                    &job_ids[0],
                 );
                 authenticated_json_request(
                     web_port,
@@ -1732,7 +1747,7 @@ mod tests {
                     &token,
                     201,
                 );
-                authenticated_json_request(
+                let report = authenticated_json_request(
                     web_port,
                     "POST",
                     &format!("/api/v1/engagements/{engagement_id}/reports"),
@@ -1740,6 +1755,19 @@ mod tests {
                     &token,
                     201,
                 );
+                report_id = report["id"].as_str().expect("report id").to_owned();
+                assert_pdf_export(web_port, &report_id, &token);
+                let foreign_token =
+                    desktop_login(web_port, tenant_admin_email, tenant_admin_active_password);
+                let blocked_export = http_request(
+                    web_port,
+                    "GET",
+                    &format!("/api/v1/reports/{report_id}/export.pdf"),
+                    None,
+                    Some(&foreign_token),
+                )
+                .expect("cross-tenant report export should return an error response");
+                assert_http_status(&blocked_export, 404, "cross-tenant report export");
             } else {
                 assert!(proxy.contains("\"initialized\":true"));
                 let token = desktop_login(web_port, administrator_email, administrator_password);
@@ -1776,21 +1804,24 @@ mod tests {
                 .expect("persisted report query should complete");
                 assert_http_status(&reports, 200, "persisted reports");
                 assert!(reports.contains("technical_findings"));
-                let job = http_request(
-                    web_port,
-                    "GET",
-                    &format!("/api/v1/jobs/{job_id}"),
-                    None,
-                    Some(&token),
-                )
-                .expect("persisted job query should complete");
-                assert_http_status(&job, 200, "persisted job");
-                assert_eq!(response_json(&job)["status"], "completed");
+                assert_pdf_export(web_port, &report_id, &token);
+                for job_id in &job_ids {
+                    let job = http_request(
+                        web_port,
+                        "GET",
+                        &format!("/api/v1/jobs/{job_id}"),
+                        None,
+                        Some(&token),
+                    )
+                    .expect("persisted job query should complete");
+                    assert_http_status(&job, 200, "persisted job");
+                    assert_eq!(response_json(&job)["status"], "completed");
+                }
                 assert_tenant_isolation(
                     web_port,
                     tenant_admin_email,
                     tenant_admin_active_password,
-                    &job_id,
+                    &job_ids[0],
                 );
             }
             supervisor.stop().expect("runtime should stop cleanly");
@@ -1798,6 +1829,26 @@ mod tests {
         }
         assert!(layout.database.join("PG_VERSION").is_file());
         fs::remove_dir_all(root).expect("integration fixture should be removed");
+    }
+
+    fn assert_pdf_export(port: u16, report_id: &str, token: &str) {
+        let response = http_request_with_timeout(
+            port,
+            "GET",
+            &format!("/api/v1/reports/{report_id}/export.pdf"),
+            None,
+            Some(token),
+            Duration::from_secs(30),
+        )
+        .expect("report PDF export should complete through the desktop proxy");
+        assert_http_status(&response, 200, "report PDF export");
+        let (headers, body) = response
+            .split_once("\r\n\r\n")
+            .expect("valid HTTP response");
+        assert!(headers
+            .lines()
+            .any(|header| header.eq_ignore_ascii_case("content-type: application/pdf")));
+        assert!(body.contains("%PDF-") && body.contains("%%EOF"));
     }
 
     fn assert_http_status(response: &str, status: u16, operation: &str) {

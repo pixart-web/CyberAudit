@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 import pytest
@@ -29,7 +30,7 @@ from cyberaudit.report_pdf import ReportData, ReportFinding, render_report_pdf
 from cyberaudit.security import current_user
 
 
-def test_renderer_includes_only_recorded_data_and_flags_unverified():
+def test_renderer_distinguishes_simulations_from_recorded_findings(tmp_path: Path):
     data = ReportData(
         title="Executive Summary — Northstar",
         report_type="executive_summary",
@@ -53,11 +54,22 @@ def test_renderer_includes_only_recorded_data_and_flags_unverified():
                 "Reachable from user VLAN",
                 "Restrict access",
                 imported=True,
-            )
+            ),
+            ReportFinding(
+                "Synthetic critical finding",
+                "critical",
+                "open",
+                "confirmed",
+                "demo-fixture",
+                "Training data only",
+                "",
+                simulated=True,
+            ),
         ],
         ai_sections=[("Resumo", "Texto gerado")],
     )
     pdf = render_report_pdf(data, compress=False)
+    (tmp_path / "mixed-report.pdf").write_bytes(pdf)
     assert pdf.startswith(b"%PDF")
     for needle in (
         b"Northstar Industries",
@@ -67,9 +79,21 @@ def test_renderer_includes_only_recorded_data_and_flags_unverified():
     ):
         assert needle in pdf.replace(b"\\(", b"(")
     assert b"unverified" in pdf
+    assert b"1 high" in pdf
+    assert b"1 critical" not in pdf
+    assert b"[SIMULADO] Synthetic critical finding" in pdf
+    assert b"Registos simulados" in pdf
+    assert pdf.index(b"Exposed admin interface") < pdf.index(b"Synthetic critical finding")
+    assert b"confirmed" not in pdf
+
+    data.findings = [f for f in data.findings if f.simulated]
+    simulated_only = render_report_pdf(data, compress=False)
+    assert b"[SIMULADO] Synthetic critical finding" in simulated_only
+    assert b"1 critical" not in simulated_only
+    assert b"Severidade" not in simulated_only
 
 
-async def _tenant(db: AsyncSession, slug: str):
+async def _tenant(db: AsyncSession, slug: str, *, simulated: bool = False):
     org = Organization(name=f"Org {slug}", slug=slug)
     db.add(org)
     await db.flush()
@@ -111,6 +135,7 @@ async def _tenant(db: AsyncSession, slug: str):
             validation_steps=[],
             source_adapter="manual",
             fingerprint=f"fp-{slug}",
+            simulated=simulated,
         )
     )
     report = Report(
@@ -128,10 +153,16 @@ async def _tenant(db: AsyncSession, slug: str):
 
 
 @pytest.mark.asyncio
-async def test_export_endpoint_is_tenant_isolated_and_audited(db: AsyncSession):
+async def test_export_endpoint_is_tenant_isolated_and_audited(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(
+        "cyberaudit.engagement_api.render_report_pdf",
+        lambda data: render_report_pdf(data, compress=False),
+    )
     await ensure_rbac(db)
     await db.commit()
-    user_a, report_a = await _tenant(db, "a")
+    user_a, report_a = await _tenant(db, "a", simulated=True)
     _, report_b = await _tenant(db, "b")
 
     async def override_db() -> AsyncIterator[AsyncSession]:
@@ -154,5 +185,7 @@ async def test_export_endpoint_is_tenant_isolated_and_audited(db: AsyncSession):
     assert ok.status_code == 200, ok.text
     assert ok.headers["content-type"] == "application/pdf" and ok.content.startswith(b"%PDF")
     assert ok.headers["cache-control"] == "no-store"
+    assert b"[SIMULADO] Secret finding a" in ok.content
+    assert b"Secret finding b" not in ok.content
     assert foreign.status_code == 404
     assert "report.exported" in {a for (a,) in (await db.execute(select(AuditLog.action))).all()}

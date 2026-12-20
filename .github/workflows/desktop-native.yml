@@ -127,6 +127,16 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
           CYBERAUDIT_DESKTOP_RUNTIME_DIR: artifacts/runtime/${{ matrix.target }}
           CARGO_PROFILE_RELEASE_STRIP: none
+      - name: Exercise first-run, consecutive jobs and PDF export from bundled resources
+        timeout-minutes: 20
+        run: >-
+          cargo test --locked --release --lib
+          --manifest-path apps/desktop/src-tauri/Cargo.toml
+          supervisor::tests::complete_packaged_runtime_starts_stops_and_restarts
+          -- --ignored --exact
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CYBERAUDIT_DESKTOP_INTEGRATION_RESOURCE_DIR: ${{ github.workspace }}/apps/desktop/src-tauri/target/release/bundle/macos/CyberAudit OS.app/Contents/Resources
       - name: Verify package architecture, integrity and signing state
         run: |
           BUNDLE="apps/desktop/src-tauri/target/release/bundle"

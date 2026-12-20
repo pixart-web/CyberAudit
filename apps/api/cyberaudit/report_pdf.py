@@ -1,7 +1,7 @@
 """Deterministic, evidence-grounded PDF rendering for stored reports.
 
 The PDF contains only what is recorded in the database: no invented
-statistics, no placeholder charts. Imported/unverified findings and
+statistics, no placeholder charts. Simulated and imported/unverified findings and
 AI-generated sections are explicitly labelled as such.
 """
 
@@ -46,6 +46,7 @@ class ReportFinding:
     description: str
     remediation: str
     imported: bool = False
+    simulated: bool = False
 
 
 @dataclass
@@ -129,15 +130,25 @@ def render_report_pdf(data: ReportData, *, compress: bool = True) -> bytes:
     )
     story += [table, PageBreak()]
 
-    counts = {sev: sum(1 for f in data.findings if f.severity == sev) for sev in SEVERITIES}
-    unverified = sum(1 for f in data.findings if f.verification != "confirmed")
+    observed = [f for f in data.findings if not f.simulated]
+    simulated_count = len(data.findings) - len(observed)
+    counts = {sev: sum(1 for f in observed if f.severity == sev) for sev in SEVERITIES}
+    unverified = sum(1 for f in observed if f.verification != "confirmed")
     story.append(Paragraph("1. Sumário executivo", h1))
-    if data.findings:
+    if simulated_count:
         story.append(
             Paragraph(
-                f"Foram registados <b>{len(data.findings)}</b> findings nesta auditoria: "
+                f"<b>Registos simulados:</b> {simulated_count}. Não contam para a distribuição "
+                "de severidade nem representam vulnerabilidades observadas.",
+                body,
+            )
+        )
+    if observed:
+        story.append(
+            Paragraph(
+                f"Findings não simulados nesta auditoria: <b>{len(observed)}</b> ("
                 + ", ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s])
-                + f". Destes, <b>{unverified}</b> não estão confirmados (importados ou por verificar).",
+                + f"). Por confirmar: <b>{unverified}</b>.",
                 body,
             )
         )
@@ -158,9 +169,7 @@ def render_report_pdf(data: ReportData, *, compress: bool = True) -> bytes:
         story += [Spacer(1, 4 * mm), sev_table]
     else:
         story.append(
-            Paragraph(
-                "Não existem findings registados para esta auditoria à data de geração.", body
-            )
+            Paragraph("Não existem findings não simulados registados para esta auditoria.", body)
         )
     for heading, text in data.conclusions:
         story += [Paragraph(_p(heading), h2), Paragraph(_p(text), body)]
@@ -181,21 +190,27 @@ def render_report_pdf(data: ReportData, *, compress: bool = True) -> bytes:
     for index, f in enumerate(
         sorted(
             data.findings,
-            key=lambda x: SEVERITIES.index(x.severity) if x.severity in SEVERITIES else 9,
+            key=lambda x: (
+                x.simulated,
+                SEVERITIES.index(x.severity) if x.severity in SEVERITIES else len(SEVERITIES),
+            ),
         ),
         1,
     ):
         color = _SEVERITY_COLORS.get(f.severity, colors.black)
         origin = " · importado de ferramenta externa" if f.imported else ""
+        label = "[SIMULADO] " if f.simulated else ""
+        verification = "não aplicável" if f.simulated else f.verification
         story.append(
             Paragraph(
-                f'<font color="{color.hexval()}"><b>{index}. [{_p(f.severity.upper())}]</b></font> <b>{_p(f.title)}</b>',
+                f'<font color="{color.hexval()}"><b>{index}. [{_p(f.severity.upper())}]</b></font> '
+                f"<b>{label}{_p(f.title)}</b>",
                 h2,
             )
         )
         story.append(
             Paragraph(
-                f"Componente: {_p(f.component)} · Estado: {_p(f.status)} · Verificação: {_p(f.verification)}{origin}",
+                f"Componente: {_p(f.component)} · Estado: {_p(f.status)} · Verificação: {_p(verification)}{origin}",
                 small,
             )
         )

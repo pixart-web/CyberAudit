@@ -186,6 +186,9 @@ Ver `docs/architecture/desktop-reality-audit.md`,
 
 ## Estado das fases e próximos passos
 
+Para testar a aplicação instalada, começa pelo [percurso de aceitação desktop](docs/testing/desktop-evaluation.md).
+O pacote de teste e o CI não substituem a validação numa instalação limpa nem a assinatura de distribuição.
+
 O histórico recebido não contém uma implementação da Fase 6. Permanecem
 pendentes OIDC/MFA de produção, object storage, runners efémeros reforçados,
 integrações SCM por aplicação instalada, validação de assinaturas/proveniência,
