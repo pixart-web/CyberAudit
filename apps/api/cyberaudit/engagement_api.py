@@ -314,6 +314,7 @@ async def export_report_pdf(
                 description=f.description,
                 remediation=f.remediation_summary or "",
                 imported=bool(getattr(f, "imported", False)),
+                simulated=f.simulated,
             )
             for f in findings
         ],

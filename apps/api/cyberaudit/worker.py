@@ -16,7 +16,7 @@ from cyberaudit.adapters import (
     finding_fingerprint,
     sanitize_raw_output,
 )
-from cyberaudit.db import SessionLocal
+from cyberaudit.db import create_scan_worker_sessions
 from cyberaudit.evidence import EvidenceSanitizer
 from cyberaudit.models import (
     Approval,
@@ -64,6 +64,7 @@ from cyberaudit.schemas import PolicyRequest
 
 registry = AdapterRegistry()
 policy_engine = ScopePolicyEngine()
+SessionLocal = create_scan_worker_sessions()
 
 
 @dramatiq.actor(queue_name="cyberaudit.jobs", max_retries=0, time_limit=3_900_000)

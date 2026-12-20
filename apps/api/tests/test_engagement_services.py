@@ -1,5 +1,7 @@
 import pytest
+from sqlalchemy import select
 
+from cyberaudit.engagement_models import ReportSection
 from cyberaudit.engagement_services import (
     EngagementNotFoundError,
     ReportService,
@@ -110,6 +112,7 @@ async def test_report_generation_assembles_findings_and_evidence_sections(db):
             validation_steps=["Retest"],
             source_adapter="cyberaudit.http_security_headers",
             fingerprint="a" * 64,
+            simulated=True,
         )
     )
     db.add(
@@ -122,6 +125,7 @@ async def test_report_generation_assembles_findings_and_evidence_sections(db):
             content_hash="b" * 64,
             size_bytes=128,
             collected_by_adapter="cyberaudit.http_security_headers",
+            evidence_metadata={"simulated": True},
         )
     )
     await db.flush()
@@ -129,6 +133,17 @@ async def test_report_generation_assembles_findings_and_evidence_sections(db):
     report = await ReportService(db).generate(organization.id, engagement.id, user)
     assert report.status == "draft"
     assert report.title.startswith("Technical Findings")
+    sections = (
+        await db.scalars(
+            select(ReportSection)
+            .where(ReportSection.report_id == report.id)
+            .order_by(ReportSection.position)
+        )
+    ).all()
+    assert [(section.content_type, section.heading) for section in sections] == [
+        ("finding", "[SIMULADO] Missing security header"),
+        ("evidence", "[SIMULADO] HTTP response headers"),
+    ]
 
 
 @pytest.mark.asyncio

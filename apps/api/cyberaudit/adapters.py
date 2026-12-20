@@ -293,6 +293,10 @@ class DemoAssessmentAdapter(ToolAdapter):
             await context.progress_callback(
                 min(80, 20 + (step + 1) * 60 // steps), "Avaliação simulada"
             )
+        if config.scenario == "timeout":
+            # Exercise the same worker path as a real deadline, without
+            # exceeding the configured duration of the simulation.
+            raise TimeoutError("Timeout simulado.")
         if config.scenario == "failure":
             summary = AdapterExecutionSummary(
                 status="failure", message="Falha simulada controlada."

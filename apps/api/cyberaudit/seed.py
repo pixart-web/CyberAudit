@@ -147,7 +147,7 @@ async def seed() -> None:
             organization_id=org.id,
             name="ACME Corporation",
             legal_name="ACME Corporation Demo, Lda.",
-            email="security@acme.invalid",
+            email="security@example.com",
             status="active",
         )
         db.add(client)

@@ -296,6 +296,7 @@ async def seed_jobs() -> None:
                     validation_steps=["Confirmar configuração simulada."],
                     source_adapter=metadata.code,
                     fingerprint="seed-" + "0" * 59,
+                    simulated=True,
                     evidence=[{"kind": "simulation", "simulated": True}],
                 )
             )
