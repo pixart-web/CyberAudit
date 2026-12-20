@@ -34,6 +34,11 @@ class EngagementNotFoundError(LookupError):
     pass
 
 
+def _report_heading(title: str, *, simulated: bool) -> str:
+    heading = redact_text(title, 300)
+    return f"[SIMULADO] {heading}" if simulated else heading
+
+
 async def _get_engagement(db: AsyncSession, organization_id: str, engagement_id: str) -> Engagement:
     engagement = await db.get(Engagement, engagement_id)
     if not engagement or engagement.organization_id != organization_id:
@@ -110,7 +115,7 @@ class ReportService:
                 ReportSection(
                     report_id=report.id,
                     position=position,
-                    heading=redact_text(finding.title, 300),
+                    heading=_report_heading(finding.title, simulated=finding.simulated),
                     content_type="finding",
                     body=redact_text(finding.description, 4000),
                     source_references=[finding.id],
@@ -133,7 +138,10 @@ class ReportService:
                 ReportSection(
                     report_id=report.id,
                     position=position,
-                    heading=redact_text(evidence.title, 300),
+                    heading=_report_heading(
+                        evidence.title,
+                        simulated=evidence.evidence_metadata.get("simulated") is True,
+                    ),
                     content_type="evidence",
                     body=(
                         f"{evidence.evidence_type}: {redact_text(evidence.description, 2000)}"
