@@ -34,9 +34,15 @@ class EngagementNotFoundError(LookupError):
     pass
 
 
+def is_simulated_report_source(simulated: bool, adapter_code: str | None) -> bool:
+    # Older records may predate the flag; the fixed demo adapter has no real output.
+    return simulated or adapter_code == "cyberaudit.demo_assessment"
+
+
 def _report_heading(title: str, *, simulated: bool) -> str:
     heading = redact_text(title, 300)
-    return f"[SIMULADO] {heading}" if simulated else heading
+    prefix = "[SIMULADO] " if simulated else ""
+    return (prefix + heading)[:300]
 
 
 async def _get_engagement(db: AsyncSession, organization_id: str, engagement_id: str) -> Engagement:
@@ -115,7 +121,12 @@ class ReportService:
                 ReportSection(
                     report_id=report.id,
                     position=position,
-                    heading=_report_heading(finding.title, simulated=finding.simulated),
+                    heading=_report_heading(
+                        finding.title,
+                        simulated=is_simulated_report_source(
+                            finding.simulated, finding.source_adapter
+                        ),
+                    ),
                     content_type="finding",
                     body=redact_text(finding.description, 4000),
                     source_references=[finding.id],
@@ -140,7 +151,10 @@ class ReportService:
                     position=position,
                     heading=_report_heading(
                         evidence.title,
-                        simulated=evidence.evidence_metadata.get("simulated") is True,
+                        simulated=is_simulated_report_source(
+                            evidence.evidence_metadata.get("simulated") is True,
+                            evidence.collected_by_adapter,
+                        ),
                     ),
                     content_type="evidence",
                     body=(

@@ -13,6 +13,7 @@ node_modules/
 .next/
 .turbo/
 coverage/
+!apps/web/app/coverage/
 uploads/
 dist/
 target/

@@ -21,6 +21,7 @@ from cyberaudit.engagement_models import (
 from cyberaudit.engagement_services import (
     EngagementNotFoundError,
     ReportService,
+    is_simulated_report_source,
     record_timeline_event,
 )
 from cyberaudit.models import (
@@ -314,7 +315,7 @@ async def export_report_pdf(
                 description=f.description,
                 remediation=f.remediation_summary or "",
                 imported=bool(getattr(f, "imported", False)),
-                simulated=f.simulated,
+                simulated=is_simulated_report_source(f.simulated, f.source_adapter),
             )
             for f in findings
         ],

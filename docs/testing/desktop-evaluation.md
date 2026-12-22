@@ -38,3 +38,24 @@ utilizador e não substitui o percurso GUI nem a verificação de Gatekeeper.
 | Produção | Identidade, HA/DR, proveniência e avaliação independente conforme [a checklist de prontidão](../operations/production-readiness-checklist.md). |
 
 Esta aceitação não autoriza merge, publicação ou lançamento de produção.
+
+## Verificação do instalador de distribuição
+
+Antes de publicar, validar **cada DMG final** no Mac nativo correspondente.
+Assinar o bundle com `Developer ID Application`, notarizar e anexar o ticket
+ao `.app`; montar esse bundle no DMG, assinar o DMG, notarizá-lo e anexar-lhe o
+ticket. Só depois calcular o SHA-256. Obter esse hash de um manifesto de build
+com proveniência verificada, e o Team ID da configuração de distribuição, não
+do próprio pacote.
+
+```bash
+bash apps/desktop/scripts/verify-macos-distribution.sh \
+  "$DMG_ABSOLUTO" "$ARQUITETURA" "$APPLE_TEAM_ID" "$DMG_SHA256"
+```
+
+O verificador não executa a aplicação nem altera as políticas do macOS.
+Rejeita assinaturas ad-hoc, tickets ausentes, outra equipa, outra arquitetura
+e ficheiros que não correspondam ao manifesto. Esta verificação não substitui
+o percurso Finder numa instalação limpa de cada arquitetura. Não promover um
+artefacto ad-hoc ou com evidência apenas do CI a release notarizada. A gate de
+prontidão enterprise continua a ser avaliada separadamente.
