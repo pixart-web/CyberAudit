@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 
 import httpx
 import pytest
+from pypdf import PdfReader
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,8 +32,9 @@ from cyberaudit.report_pdf import ReportData, ReportFinding, render_report_pdf
 from cyberaudit.security import current_user
 
 
-def test_renderer_distinguishes_simulations_from_recorded_findings(tmp_path: Path):
-    data = ReportData(
+@pytest.fixture
+def report_data() -> ReportData:
+    return ReportData(
         title="Executive Summary — Northstar",
         report_type="executive_summary",
         status="draft",
@@ -68,29 +71,70 @@ def test_renderer_distinguishes_simulations_from_recorded_findings(tmp_path: Pat
         ],
         ai_sections=[("Resumo", "Texto gerado")],
     )
-    pdf = render_report_pdf(data, compress=False)
-    (tmp_path / "mixed-report.pdf").write_bytes(pdf)
-    assert pdf.startswith(b"%PDF")
-    for needle in (
-        b"Northstar Industries",
-        b"Exposed admin interface",
-        b"10.20.0.0/24",
-        b"requer revis",
-    ):
-        assert needle in pdf.replace(b"\\(", b"(")
-    assert b"unverified" in pdf
-    assert b"1 high" in pdf
-    assert b"1 critical" not in pdf
-    assert b"[SIMULADO] Synthetic critical finding" in pdf
-    assert b"Registos simulados" in pdf
-    assert pdf.index(b"Exposed admin interface") < pdf.index(b"Synthetic critical finding")
-    assert b"confirmed" not in pdf
 
-    data.findings = [f for f in data.findings if f.simulated]
-    simulated_only = render_report_pdf(data, compress=False)
-    assert b"[SIMULADO] Synthetic critical finding" in simulated_only
-    assert b"1 critical" not in simulated_only
-    assert b"Severidade" not in simulated_only
+
+def _read_pdf(pdf: bytes) -> PdfReader:
+    assert pdf.startswith(b"%PDF-")
+    return PdfReader(BytesIO(pdf), strict=True)
+
+
+def _extract_text(pdf: bytes) -> str:
+    return " ".join(" ".join(page.extract_text().split()) for page in _read_pdf(pdf).pages)
+
+
+def test_renderer_distinguishes_simulations_from_recorded_findings(
+    tmp_path: Path, report_data: ReportData
+):
+    pdf = render_report_pdf(report_data)
+    (tmp_path / "mixed-report.pdf").write_bytes(pdf)
+    report = _read_pdf(pdf)
+    assert report.metadata and report.metadata.title == report_data.title
+    contents = _extract_text(pdf)
+    for needle in (
+        "Northstar Industries",
+        "Exposed admin interface",
+        "10.20.0.0/24",
+        "requer revisão humana",
+        "Âmbito e metodologia",
+        "Página 1",
+        "Página 2",
+    ):
+        assert needle in contents
+    assert "unverified" in contents
+    assert "1 high" in contents
+    assert "1 critical" not in contents
+    assert "[SIMULADO] Synthetic critical finding" in contents
+    assert "Registos simulados" in contents
+    assert contents.index("Exposed admin interface") < contents.index("Synthetic critical finding")
+    assert "confirmed" not in contents
+
+    report_data.findings = [f for f in report_data.findings if f.simulated]
+    simulated_only = _extract_text(render_report_pdf(report_data))
+    assert "[SIMULADO] Synthetic critical finding" in simulated_only
+    assert "1 critical" not in simulated_only
+    assert "Severidade" not in simulated_only
+
+
+def test_renderer_paginates_long_evidence_and_keeps_details_literal(
+    tmp_path: Path, report_data: ReportData
+):
+    literal = r"Evidência (ficheiro) C:\audit\logs <b>sem formatação</b>"
+    report_data.evidence = [
+        ("Hash", "A" * 120),
+        ("Notas", literal + "\n" + "Linha de teste\n" * 100 + "Fim da evidência"),
+    ]
+    pdf = render_report_pdf(report_data)
+    (tmp_path / "long-report.pdf").write_bytes(pdf)
+    reader = _read_pdf(pdf)
+    assert len(reader.pages) >= 3
+    for index, page in enumerate(reader.pages, 1):
+        assert f"Página {index}" in page.extract_text()
+        assert not page.get("/Annots")
+    text = _extract_text(pdf)
+    assert literal in text
+    assert "A" * 120 in text.replace(" ", "")
+    assert text.count("Linha de teste") == 100
+    assert "Fim da evidência" in text
 
 
 async def _tenant(db: AsyncSession, slug: str, *, source_adapter: str = "manual"):
@@ -152,13 +196,7 @@ async def _tenant(db: AsyncSession, slug: str, *, source_adapter: str = "manual"
 
 
 @pytest.mark.asyncio
-async def test_export_endpoint_is_tenant_isolated_and_audited(
-    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setattr(
-        "cyberaudit.engagement_api.render_report_pdf",
-        lambda data: render_report_pdf(data, compress=False),
-    )
+async def test_export_endpoint_is_tenant_isolated_and_audited(db: AsyncSession):
     await ensure_rbac(db)
     await db.commit()
     user_a, report_a = await _tenant(db, "a", source_adapter="cyberaudit.demo_assessment")
@@ -184,8 +222,9 @@ async def test_export_endpoint_is_tenant_isolated_and_audited(
     assert ok.status_code == 200, ok.text
     assert ok.headers["content-type"] == "application/pdf" and ok.content.startswith(b"%PDF")
     assert ok.headers["cache-control"] == "no-store"
-    assert b"[SIMULADO] Secret finding a" in ok.content
-    assert b"Severidade" not in ok.content
-    assert b"Secret finding b" not in ok.content
+    content = _extract_text(ok.content)
+    assert "[SIMULADO] Secret finding a" in content
+    assert "Severidade" not in content
+    assert "Secret finding b" not in content
     assert foreign.status_code == 404
     assert "report.exported" in {a for (a,) in (await db.execute(select(AuditLog.action))).all()}

@@ -1,39 +1,25 @@
-"""Deterministic, evidence-grounded PDF rendering for stored reports.
-
-The PDF contains only what is recorded in the database: no invented
-statistics, no placeholder charts. Simulated and imported/unverified findings and
-AI-generated sections are explicitly labelled as such.
-"""
+"""Text and table rendering for stored reports; no image processing or network I/O."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any
-from xml.sax.saxutils import escape
+from unicodedata import normalize
 
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import mm
-from reportlab.platypus import (
-    PageBreak,
-    Paragraph,
-    SimpleDocTemplate,
-    Spacer,
-    Table,
-    TableStyle,
-)
+from pdfme import PDF  # type: ignore[import-untyped]
 
 SEVERITIES = ("critical", "high", "medium", "low")
 _SEVERITY_COLORS = {
-    "critical": colors.HexColor("#b42318"),
-    "high": colors.HexColor("#d9480f"),
-    "medium": colors.HexColor("#b7791f"),
-    "low": colors.HexColor("#2b6cb0"),
+    "critical": "#b42318",
+    "high": "#d9480f",
+    "medium": "#916000",
+    "low": "#2b6cb0",
 }
-BRAND = colors.HexColor("#0f766e")
+BRAND = "#0f766e"
+MARGIN = 57
 
 
 @dataclass
@@ -69,175 +55,171 @@ class ReportData:
     ai_sections: list[tuple[str, str]] = field(default_factory=list)
 
 
-def _p(text: str) -> str:
-    return escape(text or "—").replace("\n", "<br/>")
-
-
-def render_report_pdf(data: ReportData, *, compress: bool = True) -> bytes:
-    styles = getSampleStyleSheet()
-    h1 = ParagraphStyle("H1", parent=styles["Heading1"], textColor=BRAND, spaceAfter=6)
-    h2 = ParagraphStyle("H2", parent=styles["Heading2"], textColor=BRAND, spaceBefore=12)
-    body = ParagraphStyle("B", parent=styles["BodyText"], leading=14)
-    small = ParagraphStyle("S", parent=body, fontSize=8, textColor=colors.HexColor("#555555"))
-    buffer = BytesIO()
-
-    def footer(canvas, doc):  # noqa: ANN001
-        canvas.saveState()
-        canvas.setFont("Helvetica", 8)
-        canvas.setFillColor(colors.HexColor("#666666"))
-        canvas.drawString(20 * mm, 10 * mm, f"CyberAudit — {data.engagement_code} — Confidencial")
-        canvas.drawRightString(A4[0] - 20 * mm, 10 * mm, f"Página {doc.page}")
-        canvas.restoreState()
-
-    doc = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        leftMargin=20 * mm,
-        rightMargin=20 * mm,
-        topMargin=20 * mm,
-        bottomMargin=18 * mm,
-        title=data.title,
-        author="CyberAudit",
-        pageCompression=1 if compress else 0,
+def _literal(text: str, *, word_limit: int = 34) -> str:
+    # pdfme writes the standard Helvetica font with WinAnsi bytes. Pass those
+    # bytes as Latin-1 codepoints to its literal-text API, never as PDF syntax.
+    text = normalize("NFC", text or "-").replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\t", "    ").replace("→", " -> ")
+    text = re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", "", text)
+    text = (text.strip() or "-").encode("cp1252", errors="backslashreplace").decode("latin-1")
+    # The layout engine wraps at spaces. Also allow long hashes/paths to wrap.
+    text = re.sub(
+        rf"[^ \n]{{{word_limit + 1},}}",
+        lambda match: "\n".join(re.findall(rf".{{1,{word_limit}}}", match.group())),
+        text,
     )
-    story: list = [
-        Spacer(1, 30 * mm),
-        Paragraph("CYBERAUDIT", ParagraphStyle("Brand", parent=h1, fontSize=14)),
-        Paragraph(_p(data.title), ParagraphStyle("T", parent=h1, fontSize=24, leading=28)),
-        Spacer(1, 8 * mm),
-    ]
-    cover = [
-        ["Organização", data.organization],
-        ["Cliente", data.client or "—"],
-        ["Auditoria", f"{data.engagement_name} ({data.engagement_code})"],
-        ["Modo", data.engagement_mode],
-        ["Período", data.period],
-        ["Estado do relatório", data.status],
-        ["Gerado por", data.generated_by],
-        ["Data", data.generated_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")],
-    ]
-    table = Table(
-        [[Paragraph(f"<b>{_p(k)}</b>", body), Paragraph(_p(v), body)] for k, v in cover],
-        colWidths=[45 * mm, 120 * mm],
+    return text
+
+
+def _text(
+    text: str, *, size: int = 10, color: str = "#17262f", bold: bool = False, word_limit: int = 34
+) -> dict[str, Any]:
+    return {".": _literal(text, word_limit=word_limit), "style": {"s": size, "c": color, "b": bold}}
+
+
+def render_report_pdf(data: ReportData) -> bytes:
+    pdf = PDF(page_size="a4", margin=MARGIN, font_size=10, font_color="#17262f")
+    # A hex string preserves the Unicode title without interpolating PDF tokens.
+    title = b"\xfe\xff" + data.title.encode("utf-16-be", errors="replace")
+    info = pdf.base.add(
+        {"Title": b"<" + title.hex().encode("ascii") + b">", "Author": "CyberAudit"}
     )
-    table.setStyle(
-        TableStyle(
-            [
-                ("LINEBELOW", (0, 0), (-1, -1), 0.25, colors.lightgrey),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    pdf.base.trailer["Info"] = info.id
+    pdf.add_running_section(
+        {
+            "content": [
+                _text(
+                    f"CyberAudit - {data.engagement_code[:64]} - Confidencial",
+                    size=8,
+                    color="#555555",
+                    word_limit=64,
+                ),
+                {".": ["Página ", {"var": "$page"}], "style": {"s": 8, "c": "#555555"}},
             ]
-        )
+        },
+        x=MARGIN,
+        y=800,
+        width=481,
+        height=30,
     )
-    story += [table, PageBreak()]
+
+    def body(text: str) -> None:
+        pdf.text(_text(text), line_height=1.35)
+        pdf.page.y += 3
+
+    def heading(text: str, *, secondary: bool = False, color: str = BRAND) -> None:
+        if pdf.page.y > pdf.page.height - MARGIN - 50:
+            pdf.add_page()
+        pdf.page.y += 7
+        pdf.text(_text(text, size=12 if secondary else 15, color=color, bold=True, word_limit=28))
+        pdf.page.y += 4
+
+    pdf.add_page()
+    pdf.page.y += 72
+    pdf.text(_text("CYBERAUDIT", size=14, color=BRAND, bold=True))
+    pdf.page.y += 9
+    pdf.text(_text(data.title, size=24, color=BRAND, bold=True, word_limit=18))
+    pdf.page.y += 20
+    cover = (
+        ("Organização", data.organization),
+        ("Cliente", data.client or "-"),
+        ("Auditoria", f"{data.engagement_name} ({data.engagement_code})"),
+        ("Modo", data.engagement_mode),
+        ("Período", data.period),
+        ("Estado do relatório", data.status),
+        ("Gerado por", data.generated_by),
+        ("Data", data.generated_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")),
+    )
+    pdf.table(
+        [[_text(label, bold=True), _text(value)] for label, value in cover], widths=[0.28, 0.72]
+    )
+    pdf.add_page()
 
     observed = [f for f in data.findings if not f.simulated]
     simulated_count = len(data.findings) - len(observed)
     counts = {sev: sum(1 for f in observed if f.severity == sev) for sev in SEVERITIES}
     unverified = sum(1 for f in observed if f.verification != "confirmed")
-    story.append(Paragraph("1. Sumário executivo", h1))
+    heading("1. Sumário executivo")
     if simulated_count:
-        story.append(
-            Paragraph(
-                f"<b>Registos simulados:</b> {simulated_count}. Não contam para a distribuição "
-                "de severidade nem representam vulnerabilidades observadas.",
-                body,
-            )
+        body(
+            f"Registos simulados: {simulated_count}. Não contam para a distribuição "
+            "de severidade nem representam vulnerabilidades observadas."
         )
     if observed:
-        story.append(
-            Paragraph(
-                f"Findings não simulados nesta auditoria: <b>{len(observed)}</b> ("
-                + ", ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s])
-                + f"). Por confirmar: <b>{unverified}</b>.",
-                body,
-            )
+        totals = ", ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s])
+        body(
+            f"Findings não simulados nesta auditoria: {len(observed)} ({totals}). Por confirmar: {unverified}."
         )
-        sev_table = Table(
-            [["Severidade", "Findings"], *[[s.capitalize(), str(counts[s])] for s in SEVERITIES]],
-            colWidths=[50 * mm, 30 * mm],
+        pdf.table(
+            [[_text("Severidade", bold=True), _text("Findings", bold=True)]]
+            + [
+                [_text(sev.capitalize(), color=_SEVERITY_COLORS[sev]), _text(str(counts[sev]))]
+                for sev in SEVERITIES
+            ],
+            widths=[0.61, 0.39],
         )
-        sev_style: list[Any] = [
-            ("BACKGROUND", (0, 0), (-1, 0), BRAND),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("GRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
-        ]
-        sev_style += [
-            ("TEXTCOLOR", (0, i + 1), (0, i + 1), _SEVERITY_COLORS[s])
-            for i, s in enumerate(SEVERITIES)
-        ]
-        sev_table.setStyle(TableStyle(sev_style))
-        story += [Spacer(1, 4 * mm), sev_table]
     else:
-        story.append(
-            Paragraph("Não existem findings não simulados registados para esta auditoria.", body)
-        )
-    for heading, text in data.conclusions:
-        story += [Paragraph(_p(heading), h2), Paragraph(_p(text), body)]
+        body("Não existem findings não simulados registados para esta auditoria.")
+    for title_text, description in data.conclusions:
+        heading(title_text, secondary=True)
+        body(description)
 
-    story.append(Paragraph("2. Âmbito e metodologia", h1))
-    story.append(Paragraph("Âmbito autorizado:", body))
+    heading("2. Âmbito e metodologia")
+    body("Âmbito autorizado:")
     for target in data.scope_targets or ["(sem alvos autorizados registados)"]:
-        story.append(Paragraph(f"• {_p(target)}", body))
-    story.append(
-        Paragraph(
-            "Metodologia: análise de dados registados na plataforma CyberAudit (avaliações seguras e restritas ao âmbito, "
-            "e resultados importados de ferramentas externas). Nenhuma exploração ativa foi realizada.",
-            body,
-        )
+        body(f"• {target}")
+    body(
+        "Metodologia: análise de dados registados na plataforma CyberAudit (avaliações seguras e restritas ao âmbito, "
+        "e resultados importados de ferramentas externas). Nenhuma exploração ativa foi realizada."
     )
 
-    story.append(Paragraph("3. Findings", h1))
-    for index, f in enumerate(
-        sorted(
-            data.findings,
-            key=lambda x: (
-                x.simulated,
-                SEVERITIES.index(x.severity) if x.severity in SEVERITIES else len(SEVERITIES),
-            ),
+    heading("3. Findings")
+    findings = sorted(
+        data.findings,
+        key=lambda f: (
+            f.simulated,
+            SEVERITIES.index(f.severity) if f.severity in SEVERITIES else len(SEVERITIES),
         ),
-        1,
-    ):
-        color = _SEVERITY_COLORS.get(f.severity, colors.black)
-        origin = " · importado de ferramenta externa" if f.imported else ""
-        label = "[SIMULADO] " if f.simulated else ""
-        verification = "não aplicável" if f.simulated else f.verification
-        story.append(
-            Paragraph(
-                f'<font color="{color.hexval()}"><b>{index}. [{_p(f.severity.upper())}]</b></font> '
-                f"<b>{label}{_p(f.title)}</b>",
-                h2,
+    )
+    for index, finding in enumerate(findings, 1):
+        origin = " · importado de ferramenta externa" if finding.imported else ""
+        label = "[SIMULADO] " if finding.simulated else ""
+        verification = "não aplicável" if finding.simulated else finding.verification
+        heading(
+            f"{index}. [{finding.severity.upper()}] {label}{finding.title}",
+            secondary=True,
+            color=_SEVERITY_COLORS.get(finding.severity, BRAND),
+        )
+        pdf.text(
+            _text(
+                f"Componente: {finding.component} · Estado: {finding.status} · Verificação: {verification}{origin}",
+                size=8,
+                color="#555555",
             )
         )
-        story.append(
-            Paragraph(
-                f"Componente: {_p(f.component)} · Estado: {_p(f.status)} · Verificação: {_p(verification)}{origin}",
-                small,
-            )
-        )
-        story.append(Paragraph(_p(f.description), body))
-        if f.remediation:
-            story.append(Paragraph(f"<b>Remediação recomendada:</b> {_p(f.remediation)}", body))
+        body(finding.description)
+        if finding.remediation:
+            body(f"Remediação recomendada: {finding.remediation}")
 
-    story.append(Paragraph("4. Evidência", h1))
+    heading("4. Evidência")
     if data.evidence:
-        for title, detail in data.evidence:
-            story.append(Paragraph(f"• <b>{_p(title)}</b> — {_p(detail)}", body))
+        for title_text, detail in data.evidence:
+            body(f"• {title_text} - {detail}")
     else:
-        story.append(Paragraph("Não existe evidência anexada a esta auditoria.", body))
+        body("Não existe evidência anexada a esta auditoria.")
 
     if data.ai_sections:
-        story.append(Paragraph("5. Análise assistida por IA (requer revisão humana)", h1))
-        for heading, text in data.ai_sections:
-            story += [Paragraph(_p(heading), h2), Paragraph(_p(text), body)]
+        heading("5. Análise assistida por IA (requer revisão humana)")
+        for title_text, description in data.ai_sections:
+            heading(title_text, secondary=True)
+            body(description)
 
-    story.append(Paragraph("Limitações", h1))
-    story.append(
-        Paragraph(
-            "Este relatório reflete exclusivamente os dados registados na plataforma até à data de geração. "
-            "Findings importados ou não confirmados não constituem prova de exploração. "
-            "A ausência de findings não implica ausência de vulnerabilidades.",
-            body,
-        )
+    heading("Limitações")
+    body(
+        "Este relatório reflete exclusivamente os dados registados na plataforma até à data de geração. "
+        "Findings importados ou não confirmados não constituem prova de exploração. "
+        "A ausência de findings não implica ausência de vulnerabilidades."
     )
-    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    buffer = BytesIO()
+    pdf.output(buffer)
     return buffer.getvalue()
