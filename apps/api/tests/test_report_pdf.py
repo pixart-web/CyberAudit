@@ -93,7 +93,7 @@ def test_renderer_distinguishes_simulations_from_recorded_findings(tmp_path: Pat
     assert b"Severidade" not in simulated_only
 
 
-async def _tenant(db: AsyncSession, slug: str, *, simulated: bool = False):
+async def _tenant(db: AsyncSession, slug: str, *, source_adapter: str = "manual"):
     org = Organization(name=f"Org {slug}", slug=slug)
     db.add(org)
     await db.flush()
@@ -133,9 +133,8 @@ async def _tenant(db: AsyncSession, slug: str, *, simulated: bool = False):
             business_impact="b",
             remediation_summary="fix",
             validation_steps=[],
-            source_adapter="manual",
+            source_adapter=source_adapter,
             fingerprint=f"fp-{slug}",
-            simulated=simulated,
         )
     )
     report = Report(
@@ -162,7 +161,7 @@ async def test_export_endpoint_is_tenant_isolated_and_audited(
     )
     await ensure_rbac(db)
     await db.commit()
-    user_a, report_a = await _tenant(db, "a", simulated=True)
+    user_a, report_a = await _tenant(db, "a", source_adapter="cyberaudit.demo_assessment")
     _, report_b = await _tenant(db, "b")
 
     async def override_db() -> AsyncIterator[AsyncSession]:
@@ -186,6 +185,7 @@ async def test_export_endpoint_is_tenant_isolated_and_audited(
     assert ok.headers["content-type"] == "application/pdf" and ok.content.startswith(b"%PDF")
     assert ok.headers["cache-control"] == "no-store"
     assert b"[SIMULADO] Secret finding a" in ok.content
+    assert b"Severidade" not in ok.content
     assert b"Secret finding b" not in ok.content
     assert foreign.status_code == 404
     assert "report.exported" in {a for (a,) in (await db.execute(select(AuditLog.action))).all()}

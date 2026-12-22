@@ -124,8 +124,7 @@ async def test_report_generation_assembles_findings_and_evidence_sections(db):
             title="HTTP response headers",
             content_hash="b" * 64,
             size_bytes=128,
-            collected_by_adapter="cyberaudit.http_security_headers",
-            evidence_metadata={"simulated": True},
+            collected_by_adapter="cyberaudit.demo_assessment",
         )
     )
     await db.flush()
